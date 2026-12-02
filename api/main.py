@@ -6,8 +6,19 @@ from typing import Optional
 from pydantic import BaseModel
 import uvicorn
 import os
+from urllib.parse import urlparse
 import requests
-from .scraper import parse_instagram, parse_facebook, parse_threads, parse_xiutaku
+from .scraper import parse_instagram, parse_facebook, parse_threads, parse_xiutaku, parse_x
+
+
+def is_x_url(url: str) -> bool:
+    """Return True if the URL hostname belongs to X (x.com) or Twitter (twitter.com)."""
+    host = urlparse(url).netloc.lower().split(':')[0]
+    return (
+        host in ('x.com', 'twitter.com')
+        or host.endswith('.x.com')
+        or host.endswith('.twitter.com')
+    )
 
 app = FastAPI()
 
@@ -49,13 +60,19 @@ async def analyze_url(request: URLRequest):
             data = parse_threads(url, cookies=cookies)
         elif "xiutaku.com" in url:
             data = parse_xiutaku(url, cookies=cookies)
+        elif is_x_url(url):
+            data = parse_x(url, cookies=cookies)
         else:
             raise HTTPException(status_code=400, detail="Unsupported URL")
             
-        if not data or data.get('error'):
-            raise HTTPException(status_code=400, detail=data.get('error', 'Failed to parse'))
+        if not data:
+            raise HTTPException(status_code=400, detail='Failed to parse')
+        if data.get('error'):
+            raise HTTPException(status_code=400, detail=data['error'])
             
         return data
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -67,10 +84,19 @@ async def proxy_download(url: str, name: str = None, inline: bool = False):
     """
     try:
         # Mimic a browser request - set Referer based on download source
+        parsed_host = urlparse(url).netloc.lower().split(':')[0]
         if "xiutaku.com" in url:
             referer = "https://xiutaku.com/"
         elif "facebook.com" in url or "fbcdn.net" in url:
             referer = "https://www.facebook.com/"
+        elif (
+            parsed_host == "twimg.com"
+            or parsed_host.endswith(".twimg.com")
+            or parsed_host in ("x.com", "twitter.com")
+            or parsed_host.endswith(".x.com")
+            or parsed_host.endswith(".twitter.com")
+        ):
+            referer = "https://x.com/"
         else:
             referer = "https://www.instagram.com/"
         

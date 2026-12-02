@@ -74,7 +74,7 @@ export default function App() {
       <View style={styles.inputContainer}>
         <TextInput
           style={styles.input}
-          placeholder="Paste Link (IG, FB, Threads)"
+          placeholder="Paste Link (IG, FB, Threads, X)"
           value={url}
           onChangeText={setUrl}
           autoCapitalize="none"

@@ -353,6 +353,8 @@ def parse_threads(url, cookies=None):
     
     # Helper to extract from a post node
     def extract_threads_media(node):
+        if not node or not isinstance(node, dict):
+            return []
         media_list = []
         
         # Check for Carousel
@@ -363,9 +365,9 @@ def parse_threads(url, cookies=None):
 
         # Check for Video
         if node.get('video_versions'):
-            videos = node['video_versions']
+            videos = [v for v in node['video_versions'] if isinstance(v, dict) and v.get('url')]
             if videos:
-                best_video = sorted(videos, key=lambda x: x.get('width', 0) * x.get('height', 0), reverse=True)[0]
+                best_video = sorted(videos, key=lambda x: (x.get('width') or 0) * (x.get('height') or 0), reverse=True)[0]
                 media_list.append({'type': 'video', 'url': best_video['url'], 'width': best_video.get('width'), 'height': best_video.get('height')})
             return media_list
         
@@ -416,7 +418,7 @@ def parse_threads(url, cookies=None):
                             result['media'].extend(extracted)
                             print(f"  -> Found {len(result['media'])} media items (direct)")
                             return result
-                    elif post_node.get('carousel_media'):
+                    if post_node.get('carousel_media'):
                         # Carousel post
                         for item in post_node['carousel_media']:
                             extracted = extract_threads_media(item)
@@ -424,13 +426,35 @@ def parse_threads(url, cookies=None):
                         if result['media']:
                             print(f"  -> Found {len(result['media'])} media items (carousel)")
                             return result
+                    # Check linked_inline_media or quoted/reposted post inside text_post_app_info
+                    tpai = post_node.get('text_post_app_info') or {}
+                    inline_media = tpai.get('linked_inline_media')
+                    if inline_media:
+                        extracted = extract_threads_media(inline_media)
+                        if extracted:
+                            result['media'].extend(extracted)
+                            print(f"  -> Found {len(result['media'])} media items (linked_inline_media)")
+                            return result
+                    share_info = tpai.get('share_info') or {}
+                    for nested_key in ('quoted_post', 'quoted_attachment_post', 'reposted_post', 'reposted_attachment_post'):
+                        nested_post = share_info.get(nested_key)
+                        if nested_post:
+                            extracted = extract_threads_media(nested_post)
+                            if not extracted:
+                                nested_inline = (nested_post.get('text_post_app_info') or {}).get('linked_inline_media')
+                                if nested_inline:
+                                    extracted = extract_threads_media(nested_inline)
+                            if extracted:
+                                result['media'].extend(extracted)
+                                print(f"  -> Found {len(result['media'])} media items ({nested_key})")
+                                return result
                             
             except Exception:
                 continue
         
         # ponytail: if we have a specific shortcode but couldn't find it, don't fallback to guessing
         # The URL explicitly specified a post that doesn't exist or was deleted
-        print(f"  -> Post with shortcode '{target_shortcode}' not found")
+        print(f"  -> Post with shortcode '{target_shortcode}' not found (html_len={len(html)}, scripts={len(scripts)}, code_in_html={target_shortcode in html}, vv_in_html={'video_versions' in html}, mp4_in_html={'.mp4' in html})")
         return result
     
     # 2. Fallback: collect all carousels and prioritize video-heavy ones (only when no shortcode specified)
@@ -624,6 +648,170 @@ def parse_xiutaku(url, cookies=None):
             time.sleep(0.5)
     
     print(f"  -> Total images found: {len(result['media'])}")
+    return result
+
+
+def _normalize_x_image_url(img_url: str) -> str:
+    """Ensure pbs.twimg.com/media URLs request the original image resolution."""
+    if 'pbs.twimg.com/media/' not in img_url:
+        return img_url
+    if re.search(r'([?&])name=[^&]+', img_url):
+        return re.sub(r'([?&])name=[^&]+', r'\1name=orig', img_url)
+    separator = '&' if '?' in img_url else '?'
+    return f"{img_url}{separator}name=orig"
+
+
+def _pick_best_mp4(items, filter_key, filter_val):
+    """Return the highest-bitrate MP4 URL from a list of video variant dicts."""
+    mp4s = [
+        item for item in (items or [])
+        if isinstance(item, dict) and item.get(filter_key) == filter_val and item.get('url')
+    ]
+    if not mp4s:
+        return None
+    best = max(mp4s, key=lambda item: item.get('bitrate') or 0)
+    return best['url']
+
+
+def _extract_fxtwitter_media(media_obj):
+    """Extract normalized image and video entries from an FxTwitter media dict."""
+    if not isinstance(media_obj, dict):
+        return []
+    items = media_obj.get('all')
+    if not items:
+        items = (media_obj.get('photos') or []) + (media_obj.get('videos') or [])
+
+    extracted = []
+    seen_urls = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        media_type = item.get('type')
+        entry = None
+        if media_type in ('photo', 'image') and item.get('url'):
+            entry = {
+                'type': 'image',
+                'url': _normalize_x_image_url(item['url']),
+                'width': item.get('width'),
+                'height': item.get('height'),
+            }
+        elif media_type in ('video', 'gif'):
+            best_url = (
+                _pick_best_mp4(item.get('variants'), 'content_type', 'video/mp4')
+                or _pick_best_mp4(item.get('formats'), 'container', 'mp4')
+                or item.get('url')
+            )
+            if best_url:
+                entry = {
+                    'type': 'video',
+                    'url': best_url,
+                    'width': item.get('width'),
+                    'height': item.get('height'),
+                }
+        if entry and entry['url'] not in seen_urls:
+            seen_urls.add(entry['url'])
+            extracted.append(entry)
+    return extracted
+
+
+def _extract_syndication_media(data):
+    """Extract normalized image and video entries from Twitter syndication JSON."""
+    extracted = []
+    seen_urls = set()
+    for item in data.get('mediaDetails') or []:
+        if not isinstance(item, dict):
+            continue
+        media_type = item.get('type')
+        entry = None
+        orig_info = item.get('original_info') or {}
+        if media_type == 'photo' and item.get('media_url_https'):
+            entry = {
+                'type': 'image',
+                'url': _normalize_x_image_url(item['media_url_https']),
+                'width': orig_info.get('width'),
+                'height': orig_info.get('height'),
+            }
+        elif media_type in ('video', 'animated_gif'):
+            variants = (item.get('video_info') or {}).get('variants') or []
+            best_url = _pick_best_mp4(variants, 'content_type', 'video/mp4')
+            if best_url:
+                entry = {
+                    'type': 'video',
+                    'url': best_url,
+                    'width': orig_info.get('width'),
+                    'height': orig_info.get('height'),
+                }
+        if entry and entry['url'] not in seen_urls:
+            seen_urls.add(entry['url'])
+            extracted.append(entry)
+    return extracted
+
+
+def parse_x(url, cookies=None):
+    """Parse X (Twitter) tweet URLs for photos, videos, and GIFs."""
+    print(f"Parsing X/Twitter: {url}")
+    result = {'type': 'x', 'url': url, 'media': []}
+
+    match = re.search(r'/status(?:es)?/(\d+)', url)
+    if not match:
+        result['error'] = 'Invalid X/Twitter URL. Please provide a valid tweet link.'
+        return result
+
+    tweet_id = match.group(1)
+    fx_not_found = False
+    fx_should_fallback = False
+
+    try:
+        resp = requests.get(
+            f'https://api.fxtwitter.com/i/status/{tweet_id}',
+            headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'},
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get('code') == 404:
+                fx_not_found = True
+                fx_should_fallback = True
+            else:
+                tweet = data.get('tweet') or {}
+                media = _extract_fxtwitter_media(tweet.get('media') or {})
+                if not media:
+                    quote = tweet.get('quote') or {}
+                    media = _extract_fxtwitter_media(quote.get('media') or {})
+                result['media'] = media
+                if result['media'] or tweet:
+                    print(f"  -> FxTwitter: found {len(result['media'])} media items")
+                    return result
+                fx_should_fallback = True
+        else:
+            if resp.status_code == 404:
+                fx_not_found = True
+            fx_should_fallback = True
+    except Exception as e:
+        print(f"FxTwitter error for {url}: {e}")
+        fx_should_fallback = True
+
+    if fx_should_fallback:
+        try:
+            synd_resp = requests.get(
+                f'https://cdn.syndication.twimg.com/tweet-result?id={tweet_id}&token=a',
+                headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'},
+                timeout=15,
+            )
+            if synd_resp.status_code == 200:
+                synd_data = synd_resp.json()
+                if synd_data.get('mediaDetails'):
+                    result['media'] = _extract_syndication_media(synd_data)
+                    if result['media']:
+                        print(f"  -> Syndication fallback: found {len(result['media'])} media items")
+                        return result
+        except Exception as e:
+            print(f"Syndication fallback error for {url}: {e}")
+
+    if fx_not_found:
+        result['error'] = 'Tweet not found, deleted, or from a private account.'
+    else:
+        result['error'] = 'Failed to fetch tweet from X/Twitter.'
     return result
 
 
