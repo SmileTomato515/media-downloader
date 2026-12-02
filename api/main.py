@@ -2,13 +2,23 @@ from fastapi import FastAPI, HTTPException, Request, Form
 from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from typing import Optional
 from pydantic import BaseModel
 import uvicorn
 import os
+import shutil
 from urllib.parse import urlparse
 import requests
-from .scraper import parse_instagram, parse_facebook, parse_threads, parse_xiutaku, parse_x
+from .scraper import (
+    parse_instagram,
+    parse_facebook,
+    parse_threads,
+    parse_xiutaku,
+    parse_x,
+    parse_youtube,
+    download_youtube,
+)
 
 
 def is_x_url(url: str) -> bool:
@@ -18,6 +28,15 @@ def is_x_url(url: str) -> bool:
         host in ('x.com', 'twitter.com')
         or host.endswith('.x.com')
         or host.endswith('.twitter.com')
+    )
+
+
+def is_youtube_url(url: str) -> bool:
+    """Return True if the URL hostname belongs to YouTube (youtube.com or youtu.be)."""
+    host = urlparse(url).netloc.lower().split(':')[0]
+    return (
+        host in ('youtube.com', 'youtu.be')
+        or host.endswith('.youtube.com')
     )
 
 app = FastAPI()
@@ -38,6 +57,13 @@ async def get_sw():
 class URLRequest(BaseModel):
     url: str
     cookies: Optional[str] = None  # Optional: "sessionid=xxx; csrftoken=yyy"
+
+
+class YouTubeDownloadRequest(BaseModel):
+    url: str
+    format: str = "mp4"
+    quality: str = "720"
+    cookies: Optional[str] = None
 
 @app.get("/", response_class=HTMLResponse)
 async def read_root(request: Request):
@@ -62,6 +88,8 @@ async def analyze_url(request: URLRequest):
             data = parse_xiutaku(url, cookies=cookies)
         elif is_x_url(url):
             data = parse_x(url, cookies=cookies)
+        elif is_youtube_url(url):
+            data = parse_youtube(url, cookies=cookies)
         else:
             raise HTTPException(status_code=400, detail="Unsupported URL")
             
@@ -125,6 +153,46 @@ async def proxy_download(url: str, name: str = None, inline: bool = False):
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _build_youtube_file_response(url: str, fmt: str, quality: str, cookies: Optional[str] = None) -> FileResponse:
+    """Validate inputs, download/convert YouTube media, and return a cleanup-backed FileResponse."""
+    if not is_youtube_url(url):
+        raise HTTPException(status_code=400, detail="Unsupported YouTube URL")
+    fmt_clean = (fmt or "mp4").lower().strip()
+    if fmt_clean not in ("mp4", "mp3"):
+        raise HTTPException(status_code=400, detail="Unsupported format. Use 'mp4' or 'mp3'.")
+
+    try:
+        file_path, filename, media_type, tmp_dir = download_youtube(
+            url, fmt=fmt_clean, quality=quality, cookies=cookies
+        )
+        return FileResponse(
+            path=file_path,
+            media_type=media_type,
+            filename=filename,
+            background=BackgroundTask(shutil.rmtree, tmp_dir, True),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/youtube_download")
+def youtube_download_post(request: YouTubeDownloadRequest):
+    """Download YouTube media as MP4 or MP3 via POST (supports cookies in body)."""
+    return _build_youtube_file_response(
+        request.url, request.format, request.quality, cookies=request.cookies
+    )
+
+
+@app.get("/api/youtube_download")
+def youtube_download_get(url: str, format: str = "mp4", quality: str = "720"):
+    """Download YouTube media as MP4 or MP3 via GET query params."""
+    return _build_youtube_file_response(url, format, quality)
 
 if __name__ == "__main__":
     uvicorn.run("api.main:app", host="0.0.0.0", port=8000, reload=True)

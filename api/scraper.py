@@ -2,9 +2,13 @@ import requests
 import cloudscraper
 from bs4 import BeautifulSoup
 import json
+import os
 import re
+import shutil
+import tempfile
 import time
 import sys
+import yt_dlp
 
 # Constants
 USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -813,6 +817,227 @@ def parse_x(url, cookies=None):
     else:
         result['error'] = 'Failed to fetch tweet from X/Twitter.'
     return result
+
+
+YOUTUBE_AUDIO_QUALITIES = [
+    {'bitrate': '320', 'label': '320 kbps (高音質)'},
+    {'bitrate': '192', 'label': '192 kbps (標準)'},
+    {'bitrate': '128', 'label': '128 kbps (省空間)'},
+]
+
+
+def _write_temp_youtube_cookies(cookies: str) -> str:
+    """Convert browser header-style cookies into a temporary Netscape cookie file."""
+    lines = ['# Netscape HTTP Cookie File']
+    for pair in cookies.split(';'):
+        pair = pair.strip()
+        if '=' not in pair:
+            continue
+        name, value = pair.split('=', 1)
+        name = name.strip()
+        value = value.strip()
+        if not name:
+            continue
+        lines.append(f".youtube.com\tTRUE\t/\tTRUE\t0\t{name}\t{value}")
+
+    fd, path = tempfile.mkstemp(prefix='yt_cookies_', suffix='.txt')
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+    return path
+
+
+def _sanitize_filename(name: str, fallback: str) -> str:
+    """Sanitize a media title into a safe single-segment filename stem."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '', name or '')
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip(' .')
+    if len(cleaned) > 80:
+        cleaned = cleaned[:80].rstrip(' .')
+    return cleaned or fallback
+
+
+def _detect_js_runtimes() -> dict:
+    """Detect available JavaScript runtimes for yt-dlp YouTube challenge solving."""
+    runtimes = {}
+    if shutil.which('deno'):
+        runtimes['deno'] = {}
+    if shutil.which('node'):
+        runtimes['node'] = {}
+    return runtimes
+
+
+def _format_youtube_quality_label(height: int) -> str:
+    """Return a human-readable quality label for a YouTube video height."""
+    labels = {
+        2160: '2160p (4K)',
+        1440: '1440p (2K)',
+        1080: '1080p (Full HD)',
+        720: '720p (HD)',
+    }
+    return labels.get(height, f'{height}p')
+
+
+def parse_youtube(url, cookies=None):
+    """Extract YouTube metadata and available video/audio quality options."""
+    print(f"Parsing YouTube: {url}")
+    result = {
+        'type': 'youtube',
+        'url': url,
+        'title': '',
+        'thumbnail': '',
+        'duration': None,
+        'uploader': '',
+        'media': [],
+        'qualities': [],
+        'audio_qualities': list(YOUTUBE_AUDIO_QUALITIES),
+    }
+
+    cookie_file = None
+    try:
+        ydl_opts = {
+            'quiet': True,
+            'no_warnings': True,
+            'skip_download': True,
+            'noplaylist': True,
+        }
+        js_runtimes = _detect_js_runtimes()
+        if js_runtimes:
+            ydl_opts['js_runtimes'] = js_runtimes
+        if cookies:
+            cookie_file = _write_temp_youtube_cookies(cookies)
+            ydl_opts['cookiefile'] = cookie_file
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+
+        if not info:
+            result['error'] = 'Failed to fetch video info from YouTube.'
+            return result
+
+        result['title'] = info.get('title') or 'YouTube Video'
+        result['thumbnail'] = info.get('thumbnail') or ''
+        result['duration'] = info.get('duration')
+        result['uploader'] = info.get('uploader') or info.get('channel') or ''
+
+        heights = set()
+        for fmt_item in info.get('formats') or []:
+            vcodec = fmt_item.get('vcodec')
+            height = fmt_item.get('height')
+            if vcodec and vcodec != 'none' and isinstance(height, int) and height >= 144:
+                heights.add(height)
+
+        if not heights and isinstance(info.get('height'), int) and info['height'] >= 144:
+            heights.add(info['height'])
+
+        result['qualities'] = [
+            {'height': h, 'label': _format_youtube_quality_label(h)}
+            for h in sorted(heights, reverse=True)
+        ]
+        print(f"  -> YouTube: '{result['title']}', {len(result['qualities'])} quality options")
+        return result
+    except yt_dlp.utils.DownloadError as e:
+        err_msg = str(e)
+        lower_err = err_msg.lower()
+        if any(tok in lower_err for tok in ('sign in', 'bot', 'age', 'cookies', 'login')):
+            result['error'] = 'YouTube requires verification or sign-in. Please provide YouTube cookies in Advanced Options.'
+        else:
+            result['error'] = f'Failed to parse YouTube video: {err_msg}'
+        return result
+    except Exception as e:
+        result['error'] = f'Failed to parse YouTube video: {e}'
+        return result
+    finally:
+        if cookie_file and os.path.exists(cookie_file):
+            try:
+                os.remove(cookie_file)
+            except OSError:
+                pass
+
+
+def download_youtube(url, fmt='mp4', quality='720', cookies=None):
+    """Download a YouTube video (MP4) or extract audio (MP3) into a temp directory."""
+    fmt = (fmt or 'mp4').lower().strip()
+    if fmt not in ('mp4', 'mp3'):
+        raise ValueError("Unsupported format. Choose 'mp4' or 'mp3'.")
+
+    has_ffmpeg = shutil.which('ffmpeg') is not None
+    if fmt == 'mp3' and not has_ffmpeg:
+        raise RuntimeError('FFmpeg is required for MP3 conversion.')
+
+    tmp_dir = tempfile.mkdtemp(prefix='ytdl_')
+    cookie_file = None
+    try:
+        ydl_opts = {
+            'quiet': True,
+            'no_warnings': True,
+            'noplaylist': True,
+            'outtmpl': os.path.join(tmp_dir, '%(id)s.%(ext)s'),
+        }
+        js_runtimes = _detect_js_runtimes()
+        if js_runtimes:
+            ydl_opts['js_runtimes'] = js_runtimes
+        if cookies:
+            cookie_file = _write_temp_youtube_cookies(cookies)
+            ydl_opts['cookiefile'] = cookie_file
+
+        if fmt == 'mp3':
+            bitrate = str(quality) if str(quality) in ('320', '192', '128') else '192'
+            ydl_opts['format'] = 'bestaudio/best'
+            ydl_opts['postprocessors'] = [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'mp3',
+                'preferredquality': bitrate,
+            }]
+        else:
+            try:
+                height = int(quality)
+            except (TypeError, ValueError):
+                height = 720
+            if height < 144:
+                height = 720
+
+            if has_ffmpeg:
+                ydl_opts['format'] = (
+                    f'bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/'
+                    f'bestvideo[height<={height}]+bestaudio/'
+                    f'best[height<={height}][ext=mp4]/best[height<={height}]/best'
+                )
+                ydl_opts['merge_output_format'] = 'mp4'
+            else:
+                ydl_opts['format'] = f'best[height<={height}][ext=mp4]/best[height<={height}]/best'
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+
+        if not info:
+            raise RuntimeError('Failed to download YouTube media.')
+
+        candidates = [
+            f for f in os.listdir(tmp_dir)
+            if not f.endswith(('.part', '.ytdl')) and f != 'cookies.txt'
+        ]
+        if not candidates:
+            raise RuntimeError('Downloaded file was not found.')
+
+        preferred = [f for f in candidates if f.lower().endswith(f'.{fmt}')]
+        chosen_name = preferred[0] if preferred else candidates[0]
+        file_path = os.path.join(tmp_dir, chosen_name)
+
+        video_id = info.get('id') or 'youtube'
+        title_stem = _sanitize_filename(info.get('title'), video_id)
+        actual_ext = os.path.splitext(chosen_name)[1].lstrip('.').lower() or fmt
+        download_filename = f"{title_stem}.{actual_ext}"
+        media_type = 'audio/mpeg' if actual_ext == 'mp3' else 'video/mp4'
+
+        return file_path, download_filename, media_type, tmp_dir
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    finally:
+        if cookie_file and os.path.exists(cookie_file):
+            try:
+                os.remove(cookie_file)
+            except OSError:
+                pass
 
 
 def main():

@@ -13,7 +13,7 @@
     <div class="w-full max-w-md bg-white rounded-xl shadow-md overflow-hidden md:max-w-2xl p-6">
         <div class="text-center mb-8">
             <h1 class="text-2xl font-bold text-gray-800">Social Media Downloader</h1>
-            <p class="text-gray-500 text-sm mt-2">支援 Facebook, Instagram, Threads, X (Twitter), Xiutaku</p>
+            <p class="text-gray-500 text-sm mt-2">支援 Facebook, Instagram, Threads, X (Twitter), YouTube, Xiutaku</p>
         </div>
 
         <div class="space-y-4">
@@ -150,8 +150,8 @@
 
                 renderResults(data);
                 
-                // Auto-download all media
-                if (data.media && data.media.length > 0) {
+                // Auto-download all media (skip YouTube so user can choose MP4/MP3 and quality)
+                if (data.type !== 'youtube' && data.media && data.media.length > 0) {
                     downloadAll(data.media);
                 }
             } catch (error) {
@@ -189,9 +189,201 @@
             statusArea.innerText = '所有下載已啟動！';
         }
 
+        function formatDuration(seconds) {
+            if (!seconds || isNaN(seconds)) return '';
+            const total = Math.floor(seconds);
+            const hrs = Math.floor(total / 3600);
+            const mins = Math.floor((total % 3600) / 60);
+            const secs = total % 60;
+            const pad = (n) => String(n).padStart(2, '0');
+            return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
+        }
+
+        function parseDownloadFilename(contentDisposition, fallbackName) {
+            if (!contentDisposition) return fallbackName;
+            const utf8Match = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i);
+            if (utf8Match && utf8Match[1]) {
+                try {
+                    return decodeURIComponent(utf8Match[1]);
+                } catch (_) {}
+            }
+            const plainMatch = contentDisposition.match(/filename="?([^";]+)"?/i);
+            return plainMatch && plainMatch[1] ? plainMatch[1] : fallbackName;
+        }
+
+        async function downloadYouTube(videoUrl, formatSelect, qualitySelect, downloadBtn, statusText) {
+            const fmt = formatSelect.value;
+            const quality = qualitySelect.value;
+            const cookies = document.getElementById('cookiesInput').value;
+
+            downloadBtn.disabled = true;
+            downloadBtn.innerText = '正在下載與轉檔中...';
+            statusText.classList.remove('hidden', 'text-red-500');
+            statusText.classList.add('text-indigo-600');
+            statusText.innerText = fmt === 'mp3' ? '正在擷取音訊並轉檔為 MP3，請稍候...' : '正在下載並合併影片，請稍候...';
+
+            try {
+                const payload = { url: videoUrl, format: fmt, quality };
+                if (cookies && cookies.trim()) {
+                    payload.cookies = cookies.trim();
+                }
+
+                const response = await fetch('/api/youtube_download', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    const errData = await response.json().catch(() => ({}));
+                    const detail = typeof errData.detail === 'string'
+                        ? errData.detail
+                        : (errData.detail ? JSON.stringify(errData.detail) : '下載失敗');
+                    throw new Error(detail);
+                }
+
+                const blob = await response.blob();
+                const fallbackName = `youtube_${Date.now()}.${fmt}`;
+                const filename = parseDownloadFilename(response.headers.get('Content-Disposition'), fallbackName);
+
+                const blobUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = blobUrl;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+
+                statusText.classList.remove('text-indigo-600');
+                statusText.classList.add('text-green-600');
+                statusText.innerText = `✅ 已開始下載：${filename}`;
+            } catch (error) {
+                statusText.classList.remove('text-indigo-600', 'text-green-600');
+                statusText.classList.add('text-red-500');
+                statusText.innerText = `❌ ${error.message}`;
+                alert(error.message);
+            } finally {
+                downloadBtn.disabled = false;
+                downloadBtn.innerText = '下載';
+            }
+        }
+
+        function renderYouTubeCard(data, resultArea) {
+            const card = document.createElement('div');
+            card.className = 'border rounded-lg p-4 bg-gray-50 space-y-4';
+
+            if (data.thumbnail) {
+                const img = document.createElement('img');
+                img.src = data.thumbnail;
+                img.alt = data.title || 'YouTube thumbnail';
+                img.className = 'w-full h-48 object-cover rounded-md';
+                card.appendChild(img);
+            }
+
+            const metaDiv = document.createElement('div');
+            const titleEl = document.createElement('h2');
+            titleEl.className = 'text-base font-bold text-gray-800';
+            titleEl.textContent = data.title || 'YouTube 影片';
+            metaDiv.appendChild(titleEl);
+
+            const subParts = [];
+            if (data.uploader) subParts.push(data.uploader);
+            const durText = formatDuration(data.duration);
+            if (durText) subParts.push(durText);
+            if (subParts.length > 0) {
+                const subEl = document.createElement('p');
+                subEl.className = 'text-xs text-gray-500 mt-1';
+                subEl.textContent = subParts.join(' • ');
+                metaDiv.appendChild(subEl);
+            }
+            card.appendChild(metaDiv);
+
+            const controls = document.createElement('div');
+            controls.className = 'grid grid-cols-1 sm:grid-cols-2 gap-3';
+
+            const fmtWrap = document.createElement('div');
+            const fmtLabel = document.createElement('label');
+            fmtLabel.className = 'block text-xs font-medium text-gray-700 mb-1';
+            fmtLabel.textContent = '格式';
+            const formatSelect = document.createElement('select');
+            formatSelect.className = 'w-full border border-gray-300 rounded-md p-2 text-sm bg-white focus:ring-indigo-500 focus:border-indigo-500';
+            formatSelect.innerHTML = '<option value="mp4">MP4 影片</option><option value="mp3">MP3 純音訊</option>';
+            fmtWrap.appendChild(fmtLabel);
+            fmtWrap.appendChild(formatSelect);
+
+            const qWrap = document.createElement('div');
+            const qLabel = document.createElement('label');
+            qLabel.className = 'block text-xs font-medium text-gray-700 mb-1';
+            qLabel.textContent = '畫質 / 音質';
+            const qualitySelect = document.createElement('select');
+            qualitySelect.className = 'w-full border border-gray-300 rounded-md p-2 text-sm bg-white focus:ring-indigo-500 focus:border-indigo-500';
+            qWrap.appendChild(qLabel);
+            qWrap.appendChild(qualitySelect);
+
+            controls.appendChild(fmtWrap);
+            controls.appendChild(qWrap);
+            card.appendChild(controls);
+
+            const videoQualities = (data.qualities && data.qualities.length > 0)
+                ? data.qualities
+                : [{ height: 720, label: '720p (HD)' }];
+            const audioQualities = (data.audio_qualities && data.audio_qualities.length > 0)
+                ? data.audio_qualities
+                : [
+                    { bitrate: '320', label: '320 kbps (高音質)' },
+                    { bitrate: '192', label: '192 kbps (標準)' },
+                    { bitrate: '128', label: '128 kbps (省空間)' }
+                ];
+
+            function populateQualityOptions() {
+                qualitySelect.innerHTML = '';
+                if (formatSelect.value === 'mp3') {
+                    audioQualities.forEach((q) => {
+                        const opt = document.createElement('option');
+                        opt.value = q.bitrate;
+                        opt.textContent = q.label;
+                        if (String(q.bitrate) === '192') opt.selected = true;
+                        qualitySelect.appendChild(opt);
+                    });
+                } else {
+                    videoQualities.forEach((q, idx) => {
+                        const opt = document.createElement('option');
+                        opt.value = String(q.height);
+                        opt.textContent = q.label;
+                        if (idx === 0) opt.selected = true;
+                        qualitySelect.appendChild(opt);
+                    });
+                }
+            }
+
+            populateQualityOptions();
+            formatSelect.addEventListener('change', populateQualityOptions);
+
+            const statusText = document.createElement('p');
+            statusText.className = 'hidden text-xs font-medium';
+
+            const downloadBtn = document.createElement('button');
+            downloadBtn.type = 'button';
+            downloadBtn.className = 'w-full py-2.5 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50';
+            downloadBtn.textContent = '下載';
+            downloadBtn.addEventListener('click', () => {
+                downloadYouTube(data.url, formatSelect, qualitySelect, downloadBtn, statusText);
+            });
+
+            card.appendChild(downloadBtn);
+            card.appendChild(statusText);
+            resultArea.appendChild(card);
+        }
+
         function renderResults(data) {
             const resultArea = document.getElementById('resultArea');
             resultArea.classList.remove('hidden');
+
+            if (data.type === 'youtube') {
+                renderYouTubeCard(data, resultArea);
+                return;
+            }
 
             if (!data.media || data.media.length === 0) {
                 resultArea.innerHTML = '<p class="text-center text-red-500">找不到媒體資源</p>';

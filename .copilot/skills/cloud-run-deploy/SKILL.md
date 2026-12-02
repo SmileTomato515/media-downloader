@@ -9,9 +9,9 @@
    - 驗證安裝：`gcloud --version`
 
 2. **GCP 專案配置**
-   - 專案 ID：`omni-calc-20260615`
+   - 專案 ID：`mediadownloader-482811`
    - 帳號：`a0970900945@gmail.com`
-   - 區域：`us-central1`
+   - 區域：`asia-east1`
 
 3. **必要的 GCP API**
    - Cloud Run API
@@ -27,10 +27,10 @@
 gcloud auth login
 
 # 設定專案 ID
-gcloud config set project omni-calc-20260615
+gcloud config set project mediadownloader-482811
 
 # 設定預設區域
-gcloud config set run/region us-central1
+gcloud config set run/region asia-east1
 
 # 驗證配置
 gcloud config list
@@ -61,7 +61,7 @@ cd d:\Project\media_downloader
 gcloud run deploy media-downloader \
   --source . \
   --platform managed \
-  --region us-central1 \
+  --region asia-east1 \
   --allow-unauthenticated \
   --memory 512Mi \
   --timeout 300
@@ -72,7 +72,7 @@ gcloud run deploy media-downloader \
 - `media-downloader`: Cloud Run 服務名稱
 - `--source .`: 使用當前目錄的 Dockerfile 構建
 - `--platform managed`: 使用完全託管的 Cloud Run
-- `--region us-central1`: 部署到美國中部區域
+- `--region asia-east1`: 部署到亞洲東部區域（台灣）
 - `--allow-unauthenticated`: 允許未經認證的公開訪問
 - `--memory 512Mi`: 配置 512MB 記憶體
 - `--timeout 300`: 設定請求超時為 300 秒
@@ -91,7 +91,7 @@ gcloud run deploy media-downloader \
 部署成功後會顯示：
 ```
 Service [media-downloader] revision [media-downloader-00XXX-xxx] has been deployed and is serving 100 percent of traffic.
-Service URL: https://media-downloader-962329744591.us-central1.run.app
+Service URL: https://media-downloader-10475298030.asia-east1.run.app
 ```
 
 ## 驗證部署
@@ -101,7 +101,7 @@ Service URL: https://media-downloader-962329744591.us-central1.run.app
 ```powershell
 # 使用 PowerShell 測試
 $body = @{url = "https://www.threads.com/@tank88601/post/Db3BDDbgT-K"} | ConvertTo-Json
-Invoke-RestMethod -Uri "https://media-downloader-962329744591.us-central1.run.app/api/analyze" -Method Post -Body $body -ContentType "application/json"
+Invoke-RestMethod -Uri "https://media-downloader-10475298030.asia-east1.run.app/api/analyze" -Method Post -Body $body -ContentType "application/json"
 ```
 
 ### 2. 查看服務狀態
@@ -111,7 +111,7 @@ Invoke-RestMethod -Uri "https://media-downloader-962329744591.us-central1.run.ap
 gcloud run services list
 
 # 查看特定服務詳情
-gcloud run services describe media-downloader --region us-central1
+gcloud run services describe media-downloader --region asia-east1
 
 # 查看服務日誌
 gcloud logging read "resource.type=cloud_run_revision AND resource.labels.service_name=media-downloader" --limit 50 --format json
@@ -122,7 +122,7 @@ gcloud logging read "resource.type=cloud_run_revision AND resource.labels.servic
 當程式碼有變更時，只需重新執行部署指令：
 
 ```bash
-gcloud run deploy media-downloader --source . --platform managed --region us-central1 --allow-unauthenticated --memory 512Mi --timeout 300
+gcloud run deploy media-downloader --source . --platform managed --region asia-east1 --allow-unauthenticated --memory 512Mi --timeout 300
 ```
 
 Cloud Run 會：
@@ -136,7 +136,7 @@ Cloud Run 會：
 ### 查看所有版本
 
 ```bash
-gcloud run revisions list --service media-downloader --region us-central1
+gcloud run revisions list --service media-downloader --region asia-east1
 ```
 
 ### 回滾到舊版本
@@ -145,14 +145,14 @@ gcloud run revisions list --service media-downloader --region us-central1
 # 將流量導向特定版本
 gcloud run services update-traffic media-downloader \
   --to-revisions=media-downloader-00005-hkr=100 \
-  --region us-central1
+  --region asia-east1
 ```
 
 ### 刪除舊版本
 
 ```bash
 # 刪除特定版本
-gcloud run revisions delete media-downloader-00001-abc --region us-central1
+gcloud run revisions delete media-downloader-00001-abc --region asia-east1
 ```
 
 ## 配置調整
@@ -162,7 +162,7 @@ gcloud run revisions delete media-downloader-00001-abc --region us-central1
 ```bash
 gcloud run services update media-downloader \
   --memory 1Gi \
-  --region us-central1
+  --region asia-east1
 ```
 
 ### 調整 CPU 配置
@@ -170,7 +170,7 @@ gcloud run services update media-downloader \
 ```bash
 gcloud run services update media-downloader \
   --cpu 2 \
-  --region us-central1
+  --region asia-east1
 ```
 
 ### 調整超時時間
@@ -178,7 +178,7 @@ gcloud run services update media-downloader \
 ```bash
 gcloud run services update media-downloader \
   --timeout 600 \
-  --region us-central1
+  --region asia-east1
 ```
 
 ### 設定環境變數
@@ -186,7 +186,7 @@ gcloud run services update media-downloader \
 ```bash
 gcloud run services update media-downloader \
   --set-env-vars="DEBUG=true,LOG_LEVEL=info" \
-  --region us-central1
+  --region asia-east1
 ```
 
 ## 監控與除錯
@@ -202,7 +202,7 @@ gcloud logging tail "resource.type=cloud_run_revision AND resource.labels.servic
 
 ```bash
 # 在 GCP Console 查看
-https://console.cloud.google.com/run/detail/us-central1/media-downloader/metrics
+https://console.cloud.google.com/run/detail/asia-east1/media-downloader/metrics
 ```
 
 ### 除錯建議
@@ -233,7 +233,7 @@ https://console.cloud.google.com/billing
 如需完全移除服務：
 
 ```bash
-gcloud run services delete media-downloader --region us-central1
+gcloud run services delete media-downloader --region asia-east1
 ```
 
 ## Dockerfile 要求
@@ -264,8 +264,8 @@ CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8080"]
 
 ```bash
 # 賦予 Cloud Build 服務帳號必要的權限
-gcloud projects add-iam-policy-binding omni-calc-20260615 \
-  --member="serviceAccount:962329744591-compute@developer.gserviceaccount.com" \
+gcloud projects add-iam-policy-binding mediadownloader-482811 \
+  --member="serviceAccount:10475298030-compute@developer.gserviceaccount.com" \
   --role="roles/run.admin"
 ```
 
@@ -283,13 +283,13 @@ gcloud projects add-iam-policy-binding omni-calc-20260615 \
 
 1. 確認服務是否允許未經認證的訪問：
    ```bash
-   gcloud run services get-iam-policy media-downloader --region us-central1
+   gcloud run services get-iam-policy media-downloader --region asia-east1
    ```
 
 2. 設定公開訪問：
    ```bash
    gcloud run services add-iam-policy-binding media-downloader \
-     --region=us-central1 \
+     --region=asia-east1 \
      --member="allUsers" \
      --role="roles/run.invoker"
    ```

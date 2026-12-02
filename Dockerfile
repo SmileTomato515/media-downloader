@@ -10,6 +10,8 @@ RUN apt-get update && apt-get install -y \
     g++ \
     libxml2-dev \
     libxslt-dev \
+    ffmpeg \
+    nodejs \
     && rm -rf /var/lib/apt/lists/*
 
 # 複製需求檔並安裝
